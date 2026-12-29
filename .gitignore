@@ -4,3 +4,7 @@ dist/
 build/
 .venv/
 *.db
+
+.env
+export.json
+*immich*export*.json

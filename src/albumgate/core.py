@@ -13,10 +13,18 @@ from datetime import datetime, timezone
 from typing import Any
 
 SEVERITIES = ["info", "low", "medium", "high", "critical"]
-ALLOWED_GET_PATHS = {
-    "/api/shared-links", "/api/albums", "/api/partners",
-    "/api/server/version", "/api/users/me",
+# Allowlist: path -> permitted query parameters and values. Immich requires
+# the direction parameter on GET /partners (permission: partner.read).
+# shared-by = partners I share my library with (outgoing, the risky one);
+# shared-with = partners who share with me (incoming).
+ALLOWED_GET = {
+    "/api/shared-links": {},
+    "/api/albums": {},
+    "/api/partners": {"direction": {"shared-by", "shared-with"}},
 }
+ALLOWED_GET_PATHS = {"/api/shared-links", "/api/albums",
+                     "/api/partners?direction=shared-by",
+                     "/api/partners?direction=shared-with"}
 
 
 class AuditError(Exception):
@@ -42,6 +50,8 @@ class Report:
 
     def to_dict(self) -> dict[str, Any]:
         return {"coverage": self.coverage, "complete": self.complete,
+                "scope": "API-key user / supplied export only; other "
+                         "instance users are not covered",
                 "counts": self.counts,
                 "findings": [asdict(f) for f in self.findings]}
 
@@ -111,6 +121,16 @@ def audit(data: dict[str, Any], *, as_of: datetime | None = None,
             continue
         subject = f"link {_fingerprint(link.get('key') or link.get('id'))}"
         expires = _parse_dt(link.get("expiresAt"))
+        if link.get("expiresAt") and expires is None:
+            findings.append(Finding(
+                "medium", "UNKNOWN_FIELD", "expiresAt could not be parsed",
+                "Expiry state unknown; treated as not safe.",
+                "Check this link manually in Immich.", subject))
+        if link.get("createdAt") and _parse_dt(link.get("createdAt")) is None:
+            findings.append(Finding(
+                "medium", "UNKNOWN_FIELD", "createdAt could not be parsed",
+                "Link age unknown; stale check could not run.",
+                "Check this link manually in Immich.", subject))
         expired = expires is not None and expires <= now
         has_password = bool(link.get("password"))
         download = _bool_field(link, "allowDownload")
@@ -190,7 +210,9 @@ def audit(data: dict[str, Any], *, as_of: datetime | None = None,
                             f"album {_fingerprint(album.get('id'))}"))
         if isinstance(users, list):
             for entry in users:
-                if isinstance(entry, dict) and str(entry.get("role", "")).lower() == "editor":
+                if isinstance(entry, dict) and \
+                        str(entry.get("role", "")).lower() == "editor" and \
+                        not (album.get("ownerId") and entry.get("userId") == album.get("ownerId")):
                     findings.append(Finding(
                         "medium", "ALBUM_EDITOR", "Album shared with an editor",
                         "An instance user has editor access to an album.",
@@ -206,6 +228,8 @@ def audit(data: dict[str, Any], *, as_of: datetime | None = None,
             continue
         # Outgoing partner sharing exposes the owner's library. Incoming does not.
         direction = str(partner.get("direction", "")).lower()
+        direction = {"shared-by": "outgoing", "shared-with": "incoming"}.get(
+            direction, direction)
         shared_by_me = partner.get("sharedByMe", partner.get("shared_by_me"))
         if direction not in ("outgoing", "incoming") and not isinstance(shared_by_me, bool):
             findings.append(Finding(
@@ -224,7 +248,11 @@ def audit(data: dict[str, Any], *, as_of: datetime | None = None,
                 f"partner {_fingerprint(partner.get('id') or partner.get('sharedWithId'))}"))
 
     findings.sort(key=lambda f: (-SEVERITIES.index(f.severity), f.code, f.subject))
-    return Report(coverage=coverage, complete=True, findings=findings,
+    # Fail closed: anything we could not interpret means coverage is
+    # incomplete, whatever severity threshold the caller configured.
+    complete = not any(f.code.startswith("UNKNOWN_") or
+                       f.code == "PARTNER_DIRECTION_UNKNOWN" for f in findings)
+    return Report(coverage=coverage, complete=complete, findings=findings,
                   counts={"shared_links": len(links), "albums": len(albums),
                           "partners": len(partners)})
 
@@ -245,6 +273,8 @@ class ImmichClient:
             raise AuditError("plain HTTP to a non-local host would expose the API key; "
                              "use HTTPS or pass --allow-http explicitly")
         self.base = base_url.rstrip("/")
+        if self.base.endswith("/api"):
+            self.base = self.base[:-4]  # accept the common .../api form
         self.origin = f"{parsed.scheme}://{parsed.netloc}"
         self.api_key = api_key if api_key is not None else os.environ.get("IMMICH_API_KEY", "")
         if not self.api_key:
@@ -252,7 +282,13 @@ class ImmichClient:
         self.timeout = timeout
 
     def get(self, path: str) -> Any:
-        if path not in ALLOWED_GET_PATHS:
+        split = urllib.parse.urlsplit(path)
+        allowed_query = ALLOWED_GET.get(split.path)
+        query = urllib.parse.parse_qs(split.query)
+        if allowed_query is None or split.fragment or \
+                set(query) != set(allowed_query) or \
+                any(len(v) != 1 or v[0] not in allowed_query[k]
+                    for k, v in query.items()):
             raise AuditError(f"refusing non-allowlisted request: {path}")
         request = urllib.request.Request(
             self.base + path, method="GET",
@@ -265,12 +301,20 @@ class ImmichClient:
                     raise AuditError("refusing cross-origin redirect with API key")
                 return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-        opener = urllib.request.build_opener(NoCrossOriginRedirect)
+        # No proxy: env proxies must not see the API key.
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoCrossOriginRedirect)
         try:
             with opener.open(request, timeout=self.timeout) as response:
                 body = response.read(10_000_001)
         except AuditError:
             raise
+        except urllib.error.HTTPError as exc:
+            hint = (" — check the API key permissions (sharedLink.read, "
+                    "album.read, partner.read)"
+                    if exc.code in (401, 403) else "")
+            raise AuditError(
+                f"request failed for {path}: HTTP {exc.code}{hint}") from exc
         except Exception as exc:
             raise AuditError(f"request failed for {path}: {type(exc).__name__}") from exc
         if len(body) > 10_000_000:
@@ -283,8 +327,18 @@ class ImmichClient:
     def fetch(self) -> dict[str, Any]:
         links = self.get("/api/shared-links")
         albums = self.get("/api/albums")
-        partners = self.get("/api/partners")  # failure = incomplete audit
+        # direction is a required query parameter; failure of either call
+        # means the audit is incomplete, never a pass.
+        outgoing = self.get("/api/partners?direction=shared-by")
+        incoming = self.get("/api/partners?direction=shared-with")
         if not isinstance(links, list) or not isinstance(albums, list) or \
-                not isinstance(partners, list):
+                not isinstance(outgoing, list) or not isinstance(incoming, list):
             raise AuditError("unexpected Immich response shape; audit incomplete")
+        partners = []
+        for entry in outgoing:
+            partners.append({**entry, "direction": "outgoing"}
+                            if isinstance(entry, dict) else entry)
+        for entry in incoming:
+            partners.append({**entry, "direction": "incoming"}
+                            if isinstance(entry, dict) else entry)
         return {"sharedLinks": links, "albums": albums, "partners": partners}
