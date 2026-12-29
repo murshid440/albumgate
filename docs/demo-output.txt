@@ -1,0 +1,32 @@
+AlbumGate audit — demo data (not a real server)
+Complete: yes
+Links: 1  Albums: 1  Partners: 1
+
+[CRITICAL] PUBLIC_UPLOAD Public link allows uploads with no password or expiry
+  subject: link sha256:ec525b0f25fe
+  evidence: Anyone with the link may upload into the owner's account.
+  fix: Disable uploads, or add password and expiry, in the link settings.
+[HIGH] DOWNLOAD_METADATA Downloads and metadata are both enabled
+  subject: link sha256:ec525b0f25fe
+  evidence: Downloaded originals may carry EXIF/GPS even beyond displayed metadata.
+  fix: Disable download or metadata for this link.
+[HIGH] GUESSABLE_SLUG Short custom slug with no password
+  subject: link sha256:ec525b0f25fe
+  evidence: A custom slug replaces the high-entropy key as the secret.
+  fix: Use a long random slug or add a password.
+[HIGH] NO_EXPIRY_NO_PASSWORD Link has no expiry and no password
+  subject: link sha256:ec525b0f25fe
+  evidence: The link works indefinitely for anyone who obtains it.
+  fix: Add an expiry date and/or password, or delete the link.
+[MEDIUM] ALBUM_EDITOR Album shared with an editor
+  subject: album sha256:f55ff16f66f4
+  evidence: An instance user has editor access to an album.
+  fix: Review album sharing in Immich; downgrade to viewer if edit access is not needed.
+[MEDIUM] PARTNER_LIBRARY Partner sharing exposes your library
+  subject: partner sha256:f64551fcd6f0
+  evidence: Outgoing partner sharing can expose the full library including metadata.
+  fix: Confirm this partner should still have access in Immich partner settings.
+[MEDIUM] STALE_LINK Old shared link still live
+  subject: link sha256:ec525b0f25fe
+  evidence: Created about 365 days ago.
+  fix: Confirm it is still needed; otherwise expire or delete it.
