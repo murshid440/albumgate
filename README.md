@@ -12,8 +12,8 @@ keys, passwords, filenames, GPS data, or your API key.
 # Not yet on PyPI. From a checkout: pip install .  (PyPI name albumgate to be claimed at publish)
 albumgate demo
 
-# Live audit: create a least-privilege Immich API key (shared-link/album read
-# where your version supports scoped keys), then:
+# Live audit: create a least-privilege Immich API key with
+# sharedLink.read, album.read and partner.read permissions, then:
 IMMICH_API_KEY=... albumgate audit --url https://photos.example.com
 IMMICH_API_KEY=... albumgate audit --url https://photos.example.com --json
 
@@ -27,7 +27,8 @@ albumgate audit --from-file export.json
   (originals may carry EXIF/GPS); metadata visible; short custom slugs;
   stale live links; expired links for cleanup.
 - Album users with editor role; outgoing partner sharing.
-- Missing/renamed API fields are reported as **unknown**, never as safe.
+- Missing/renamed API fields are reported as **unknown**, never as safe,
+  and make the audit incomplete (exit `3`) whatever `--fail-on` says.
 
 Live mode is not yet verified against a real Immich server; API shapes are
 fixture-based and may drift. Offline/demo mode is fully tested.

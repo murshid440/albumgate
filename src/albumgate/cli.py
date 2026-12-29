@@ -6,6 +6,8 @@ from pathlib import Path
 from .core import SEVERITIES,AuditError,ImmichClient,audit
 DEMO={"sharedLinks":[{"id":"demo1","key":"CANARY-KEY","password":None,"expiresAt":None,"allowDownload":True,"allowUpload":True,"showMetadata":True,"createdAt":"2025-01-01T00:00:00Z","slug":"wedding"}],"albums":[{"id":"a1","albumUsers":[{"role":"editor"}]}],"partners":[{"id":"p1","direction":"outgoing"}]}
 def main(argv=None)->int:
+    try: sys.stdout.reconfigure(encoding="utf-8",errors="replace")
+    except Exception: pass
     p=argparse.ArgumentParser(prog="albumgate",description="Find the Immich links you forgot you shared.")
     sub=p.add_subparsers(dest="cmd",required=True)
     for name in ("demo","audit"):
@@ -30,6 +32,9 @@ def main(argv=None)->int:
     except Exception as exc:
         print(f"error: {type(exc).__name__}: {exc}",file=sys.stderr); return 2
     print(json.dumps(report.to_dict(),indent=2) if args.json else report.render_text())
+    if not report.complete:
+        print("error: audit incomplete — some sharing state could not be determined",file=sys.stderr)
+        return 3
     threshold=SEVERITIES.index(args.fail_on)
     return 1 if any(SEVERITIES.index(f.severity)>=threshold for f in report.findings) else 0
 if __name__=="__main__": raise SystemExit(main())

@@ -1,6 +1,7 @@
 import json,unittest
 from datetime import datetime,timezone
 from albumgate import AuditError,ImmichClient,audit
+from albumgate.core import ALLOWED_GET_PATHS
 from albumgate.cli import DEMO,main
 NOW=datetime(2026,1,1,tzinfo=timezone.utc)
 def link(**kw):
@@ -39,5 +40,36 @@ class Tests(unittest.TestCase):
     def test_client_allowlist(self):
         c=ImmichClient("https://photos.example.com",api_key="x")
         with self.assertRaises(AuditError): c.get("/api/admin/users")
+
+    def test_incomplete_coverage_not_complete(self):
+        bad=link(); del bad["allowDownload"]
+        r=audit({"sharedLinks":[bad],"albums":[],"partners":[]},as_of=NOW)
+        self.assertFalse(r.complete)
+        r2=audit({"sharedLinks":[],"albums":[{"id":"a"}],"partners":[]},as_of=NOW)
+        self.assertFalse(r2.complete)  # albumUsers missing
+    def test_incomplete_exit_3_even_fail_on_critical(self):
+        import io,json,tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        bad=link(); del bad["allowDownload"]
+        with tempfile.TemporaryDirectory() as td:
+            f=Path(td)/"export.json"
+            f.write_text(json.dumps({"sharedLinks":[bad],"albums":[],"partners":[]}))
+            with patch("sys.stdout",io.StringIO()):
+                self.assertEqual(main(["audit","--from-file",str(f),"--fail-on","critical"]),3)
+    def test_partner_direction_query_allowlisted(self):
+        self.assertIn("/api/partners?direction=shared-by",ALLOWED_GET_PATHS)
+        self.assertIn("/api/partners?direction=shared-with",ALLOWED_GET_PATHS)
+        self.assertNotIn("/api/partners",ALLOWED_GET_PATHS)
+    def test_fetch_tags_partner_directions(self):
+        c=ImmichClient("https://photos.example.com",api_key="x")
+        responses={"/api/shared-links":[],"/api/albums":[],
+                   "/api/partners?direction=shared-by":[{"id":"out1"}],
+                   "/api/partners?direction=shared-with":[{"id":"in1"}]}
+        c.get=lambda path: responses[path]
+        data=c.fetch()
+        r=audit(data,as_of=NOW)
+        self.assertEqual([f.code for f in r.findings],["PARTNER_LIBRARY"])
+        self.assertTrue(r.complete)
     def test_demo_exit_1(self): self.assertEqual(main(["demo"]),1)
 if __name__=="__main__": unittest.main()
